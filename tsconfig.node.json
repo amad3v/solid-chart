@@ -1,10 +1,17 @@
 {
   "compilerOptions": {
-    "composite": true,
+    "target": "ESNext",
+    "lib": ["ESNext"],
     "module": "ESNext",
     "moduleResolution": "bundler",
-    "allowSyntheticDefaultImports": true,
-    "skipLibCheck": true
+    "types": ["node"],
+    "noEmit": true,
+    "skipLibCheck": true,
+    "allowJs": true,
+    "checkJs": true,
+    "verbatimModuleSyntax": true,
+    "moduleDetection": "force",
+    "strict": true
   },
-  "include": ["eslint.config.js", "vite.config.ts", "typedoc.js"]
+  "include": ["tsdown.config.ts", "vitest.config.ts", "eslint.config.ts", "prettier.config.js"]
 }
