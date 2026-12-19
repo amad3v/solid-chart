@@ -1,6 +1,6 @@
 {
   "name": "@amad3v/solid-chart",
-  "version": "1.0.4",
+  "version": "2.0.0",
   "private": false,
   "description": "Chart.js wrapper for SolidJS.",
   "keywords": [

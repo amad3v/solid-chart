@@ -1,60 +1,90 @@
-import type { Ref } from '@solid-primitives/refs';
-import type { Chart, ChartData, ChartOptions, ChartTypeRegistry, Plugin } from 'chart.js';
-import type { JSXElement } from 'solid-js';
+import type { Chart, ChartData, ChartOptions, ChartType, DefaultDataPoint, Plugin } from 'chart.js';
+import type { JSX, JSXElement } from 'solid-js';
 
 /**
- * Chart props
+ * A ref in the shape Solid's JSX `ref` accepts: a variable to assign the element to, or a callback that receives it,
+ * and receives `null` on unmount.
  */
-export interface ChartProps {
+type Ref<T> = T | ((el: T | null) => void) | undefined;
+
+/**
+ * Canvas attributes and event handlers passed through to the `<canvas>`, for example `id`, `class`, `role` and
+ * `aria-label`. The size, the ref and the children are chart props instead.
+ */
+export type CanvasProps = Omit<
+  JSX.CanvasHTMLAttributes<HTMLCanvasElement>,
+  'width' | 'height' | 'ref' | 'children'
+>;
+
+/**
+ * Props of a chart component: the Chart.js config (`type`, `data`, `options`, `plugins`), the canvas size, refs, and
+ * any attribute or event handler of the `<canvas>`.
+ *
+ * @typeParam TType - The chart type, for example `'line'`.
+ * @typeParam TData - The type of a dataset's `data`.
+ * @typeParam TLabel - The type of a label.
+ */
+export interface ChartProps<
+  TType extends ChartType = ChartType,
+  TData = DefaultDataPoint<TType>,
+  TLabel = unknown,
+> extends CanvasProps {
   /**
-   * Chart.js chart type
+   * Chart.js chart type. Changing it creates a new chart.
    */
-  type: keyof ChartTypeRegistry;
+  type: TType;
   /**
-   * The data object that is passed into the Chart.js chart
-   * @see https://www.chartjs.org/docs/latest/getting-started/
+   * The data for the chart. Chart.js gets a copy, so a plain object or a store is never written to. Every value of a
+   * store is tracked.
+   * @see https://www.chartjs.org/docs/latest/general/data-structures.html
+   * @default { datasets: [] }
    */
-  data?: ChartData;
+  data?: ChartData<TType, TData, TLabel>;
   /**
-   * The options object that is passed into the Chart.js chart
+   * The chart options.
    * @see https://www.chartjs.org/docs/latest/general/options.html
    * @default {}
    */
-  options?: ChartOptions;
+  options?: ChartOptions<TType>;
   /**
-   * The plugins array that is passed into the Chart.js chart
+   * Inline plugins for this chart. Changing them creates a new chart.
    * @see https://www.chartjs.org/docs/latest/developers/plugins.html
    * @default []
    */
-  plugins?: Plugin[];
+  plugins?: Plugin<TType>[];
   /**
-   * The width of the canvas element
-   * @default 512
+   * The width of the canvas, in pixels. Left out, Chart.js sizes the canvas: with `responsive` on (its default), the
+   * chart takes the container's width and the aspect ratio of the chart type.
    */
   width?: number | undefined;
   /**
-   * The height of the canvas element
-   * @default 512
+   * The height of the canvas, in pixels. Left out, Chart.js sizes the canvas: with `responsive` on (its default), the
+   * chart takes the container's width and the aspect ratio of the chart type.
    */
   height?: number | undefined;
   /**
-   * The fallback element to render when the canvas cannot be rendered.
-   * @default null
+   * Content rendered inside the canvas, shown when the browser cannot draw it.
    */
   fallback?: JSXElement | null;
   /**
-   * Support for any other Chart.js options
-   * @default {}
+   * The canvas element: a variable to assign it to, or a callback that receives it, and receives `null` on unmount.
    */
-  [key: string]: unknown;
+  ref?: Ref<HTMLCanvasElement>;
   /**
-   * A ref to the Chart.js instance
-   * @default null
+   * Called with the Chart.js instance once it is created, and with `undefined` when it is destroyed: on unmount, and
+   * before a new chart is created for a `type` or `plugins` change.
    */
-  ref?: Ref<HTMLCanvasElement | null>;
-
+  chartRef?: (chart: Chart<TType, TData, TLabel> | undefined) => void;
   /**
-   * update mode of the chart. defaults to `none`
+   * The mode passed to `chart.update()` when the data changes.
+   * @see https://www.chartjs.org/docs/latest/developers/api.html
+   * @default 'none'
    */
   updateMode?: Parameters<Chart['update']>[0];
+  /**
+   * The dataset property that identifies a dataset across data changes. A dataset whose id is unchanged keeps its
+   * Chart.js state, so the change is animated; the others are added or removed.
+   * @default 'label'
+   */
+  datasetIdKey?: string;
 }

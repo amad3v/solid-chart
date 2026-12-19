@@ -1,92 +1,134 @@
+import type { LifecycleEffect, LifecycleEvent, LifecycleState } from './lifecycle';
 import type { ChartProps } from './types';
-import type { ChartItem, ChartOptions, Plugin } from 'chart.js';
-import type { Component } from 'solid-js';
+import type { ChartItem, ChartType, DefaultDataPoint, Plugin } from 'chart.js';
+import type { JSX } from 'solid-js';
 
-import { createEffect, mergeProps, on, onCleanup, onMount } from 'solid-js';
+import { createEffect, mergeProps, on, onCleanup, onMount, splitProps } from 'solid-js';
 import { unwrap } from 'solid-js/store';
 
-import { mergeRefs } from '@solid-primitives/refs';
 import { Chart } from 'chart.js';
 
-const MAX_RETRIES = 300; // ~5 seconds of trying
+import { mergeData } from './datasets';
+import { DELAYED_MESSAGE, FAILED_MESSAGE, transition } from './lifecycle';
+import { sanitizeOptions } from './options';
+import { snapshot } from './snapshot';
 
-export const DefaultChart: Component<ChartProps> = (props) => {
-  let retryCount = 0;
-  let canvasRef: HTMLCanvasElement | null;
+/** The props that drive the chart. Every other prop goes to the canvas. */
+const CHART_PROPS = [
+  'type',
+  'data',
+  'options',
+  'plugins',
+  'width',
+  'height',
+  'fallback',
+  'ref',
+  'chartRef',
+  'updateMode',
+  'datasetIdKey',
+] as const;
+
+/** The chart component, untyped by chart type: Chart.js's per-type option types cannot be narrowed inside it. */
+function ChartCanvas(props: ChartProps): JSX.Element {
+  let state: LifecycleState = { status: 'idle' };
+  let canvasRef: HTMLCanvasElement | undefined;
   let chart: Chart | undefined;
   let rafId: number | undefined;
 
   const merged = mergeProps(
     {
-      width: 512,
-      height: 512,
-      type: 'line' as const,
       data: { datasets: [] },
-      options: { responsive: true } as ChartOptions,
+      options: {},
       plugins: [] as Plugin[],
       updateMode: 'none' as const,
+      datasetIdKey: 'label',
     },
     props,
   );
+  const [local, canvasProps] = splitProps(merged, CHART_PROPS);
 
-  const init = () => {
+  /** The chart, only while the lifecycle is `ready`. */
+  const readyChart = () => (state.status === 'ready' ? chart : undefined);
+
+  /** Moves the lifecycle on by `event` and runs the effects of the transition, in order. */
+  const send = (event: LifecycleEvent) => {
+    const next = transition(state, event);
+    state = next.state;
+    next.effects.forEach(run);
+  };
+
+  /** Sends `connected` if the canvas is in the document, `retry` otherwise. */
+  const checkCanvas = () => {
     if (!canvasRef) return;
+    send(canvasRef.isConnected ? 'connected' : 'retry');
+  };
 
-    // Is the canvas actually in the document?
-    if (!canvasRef.isConnected) {
-      retryCount++;
-
-      // Warns every ~2 second if it's still failing
-      // Assuming ~60fps, 60 retries is roughly 1 second.
-      if (retryCount % 120 === 0) {
-        // eslint-disable-next-line no-console
-        console.warn('Solid-Chart: Canvas layout is delayed. Still retrying...');
-      }
-
-      if (retryCount >= MAX_RETRIES) {
-        // eslint-disable-next-line no-console
-        console.error('Solid-Chart: Initialisation failed. Canvas never connected to DOM.');
-        return; // Stop retrying
-      }
-
-      rafId = requestAnimationFrame(init);
-      return;
-    }
-
-    rafId = undefined;
-
-    // Success! Reset counter and proceed
-    retryCount = 0;
+  /** Creates the chart on the canvas from the current props. */
+  const createChart = () => {
+    if (!canvasRef) return;
 
     const ctx = canvasRef.getContext('2d') as ChartItem;
 
-    // Clean unwrap and a safe copy of options
-    const rawOptions = unwrap(merged.options);
-    const configOptions = { ...rawOptions };
-
-    // Handle the radar scale issue without mutating props
-    if (merged.type !== 'radar' && configOptions.scales?.r) {
-      const { r: _, ...otherScales } = configOptions.scales;
-      configOptions.scales = otherScales;
-    }
-
     chart = new Chart(ctx, {
-      type: merged.type,
-      data: unwrap(merged.data), // unwrap stores before passing to external libs
-      options: configOptions,
-      plugins: unwrap(merged.plugins),
+      type: local.type,
+      data: snapshot(local.data),
+      options: sanitizeOptions(local.type, unwrap(local.options)),
+      plugins: unwrap(local.plugins),
     });
+    local.chartRef?.(chart);
   };
 
-  onMount(() => init());
+  /** Runs one lifecycle effect. */
+  const run = (effect: LifecycleEffect) => {
+    switch (effect) {
+      case 'checkCanvas':
+        checkCanvas();
+        break;
+      case 'scheduleFrame':
+        rafId = requestAnimationFrame(() => {
+          rafId = undefined;
+          checkCanvas();
+        });
+        break;
+      case 'cancelFrame':
+        if (rafId !== undefined) cancelAnimationFrame(rafId);
+        rafId = undefined;
+        break;
+      case 'createChart':
+        createChart();
+        break;
+      case 'destroyChart':
+        chart?.destroy();
+        chart = undefined;
+        local.chartRef?.(undefined);
+        break;
+      case 'warn':
+        // eslint-disable-next-line no-console
+        console.warn(DELAYED_MESSAGE);
+        break;
+      case 'error':
+        // eslint-disable-next-line no-console
+        console.error(FAILED_MESSAGE);
+        break;
+      case 'clearRef':
+        if (typeof local.ref === 'function') local.ref(null);
+        break;
+    }
+  };
 
+  onMount(() => {
+    send('mount');
+  });
+
+  // Tracks every nested value of a data store, and hands Chart.js a copy it owns, keeping the datasets it knows.
   createEffect(
     on(
-      () => merged.data,
-      (newData) => {
-        if (chart) {
-          chart.data = unwrap(newData);
-          chart.update(merged.updateMode); // Use 'none' for better performance on data updates
+      () => snapshot(local.data),
+      (data) => {
+        const current = readyChart();
+        if (current) {
+          current.data = mergeData(current.data, data, local.datasetIdKey);
+          current.update(local.updateMode);
         }
       },
       { defer: true },
@@ -95,17 +137,12 @@ export const DefaultChart: Component<ChartProps> = (props) => {
 
   createEffect(
     on(
-      () => merged.options,
+      () => local.options,
       (newOptions) => {
-        if (chart) {
-          const raw = unwrap(newOptions);
-          const opts = { ...raw };
-          if (merged.type !== 'radar' && opts.scales?.r) {
-            const { r: _, ...rest } = opts.scales;
-            opts.scales = rest;
-          }
-          chart.options = opts;
-          chart.update();
+        const current = readyChart();
+        if (current) {
+          current.options = sanitizeOptions(local.type, unwrap(newOptions));
+          current.update();
         }
       },
       { defer: true },
@@ -114,41 +151,60 @@ export const DefaultChart: Component<ChartProps> = (props) => {
 
   createEffect(
     on(
-      [() => merged.width, () => merged.height],
-      () => chart?.resize(merged.width, merged.height),
+      [() => local.width, () => local.height],
+      () => readyChart()?.resize(local.width, local.height),
       { defer: true },
     ),
   );
 
   createEffect(
     on(
-      () => merged.type,
+      () => local.type,
       () => {
-        if (chart) {
-          chart.destroy();
-          // reset before re-init
-          retryCount = 0;
-          init();
-        }
+        send('typeChange');
+      },
+      { defer: true },
+    ),
+  );
+
+  createEffect(
+    on(
+      () => local.plugins,
+      () => {
+        send('pluginsChange');
       },
       { defer: true },
     ),
   );
 
   onCleanup(() => {
-    if (rafId !== undefined) cancelAnimationFrame(rafId);
-    chart?.destroy();
-    // Standard cleanup for the ref
-    mergeRefs(props.ref, null);
+    send('dispose');
   });
 
   return (
     <canvas
-      ref={mergeRefs(props.ref, (el) => (canvasRef = el))}
-      height={merged.height}
-      width={merged.width}
+      {...canvasProps}
+      ref={(el) => {
+        canvasRef = el;
+        if (typeof local.ref === 'function') local.ref(el);
+      }}
+      height={local.height}
+      width={local.width}
     >
-      {merged.fallback}
+      {local.fallback}
     </canvas>
   );
-};
+}
+
+/**
+ * A Chart.js chart of any type, drawn on a `<canvas>`. The chart is created once the canvas is in the document, and
+ * destroyed on unmount. `data`, `options` and `plugins` are typed by `type`.
+ */
+// The cast only adds the type parameters: the props of every chart type are handled the same way at runtime.
+export const DefaultChart = ChartCanvas as <
+  TType extends ChartType = ChartType,
+  TData = DefaultDataPoint<TType>,
+  TLabel = unknown,
+>(
+  props: ChartProps<TType, TData, TLabel>,
+) => JSX.Element;

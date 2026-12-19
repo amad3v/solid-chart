@@ -17,6 +17,9 @@
     "jsx": "preserve",
     "jsxImportSource": "solid-js",
 
+    /* The library's types come from its source, so the example type-checks before the library is built. */
+    "paths": { "@amad3v/solid-chart": ["../src/index.ts"] },
+
     /* Linting */
     "strict": true,
     "noUnusedLocals": true,
